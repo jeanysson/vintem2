@@ -30,3 +30,15 @@ def test_describe_and_with_params():
     st2 = st.with_params(adx_min=30.0)
     assert st2.params.adx_min == 30.0 and st.params.adx_min != 30.0
     assert st.describe()["family"] == "A"
+
+
+@pytest.mark.parametrize("st", default_strategies("1h"), ids=lambda s: s.name)
+def test_base_timeframe_that_is_also_context(st):
+    from aqhf import mtf
+    df = mtf.resample(synthetic_ohlcv(12000, seed=3), "1h", "15m")
+    feat = st.prepare(df)
+    assert "mtf_score" in feat and feat["mtf_score"].notna().all()
+    for i in range(200, len(feat)):
+        s = st.signal_at(feat, i, "X")
+        if s is not None:
+            s.validate()

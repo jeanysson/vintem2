@@ -29,7 +29,7 @@ from ..execution.position_manager import ManagedPosition
 from ..master import AIMaster, MasterParams
 from ..regime import classify
 from ..risk.engine import AccountState, OpenRisk, RiskEngine
-from ..strategies.base import Strategy
+from ..strategies.base import Strategy, column_arrays
 
 FUNDING_HOURS = (0, 8, 16)
 
@@ -81,17 +81,17 @@ class Backtester:
     # ------------------------------------------------------------------ preparação
     def _prepare(self) -> None:
         self.feats: dict[str, dict[str, pd.DataFrame]] = {}
-        self.records: dict[str, dict[str, list[dict]]] = {}
+        self.cols: dict[str, dict[str, dict]] = {}
         self.regimes: dict[str, np.ndarray] = {}
         self.mtf_score: dict[str, np.ndarray] = {}
         self.arr: dict[str, dict[str, np.ndarray]] = {}
         self.pos_of: dict[str, dict[pd.Timestamp, int]] = {}
         for sym, df in self.data.items():
-            self.feats[sym], self.records[sym] = {}, {}
+            self.feats[sym], self.cols[sym] = {}, {}
             for st in self.strategies:
                 f = st.prepare(df)
                 self.feats[sym][st.id] = f
-                self.records[sym][st.id] = f.to_dict("records")
+                self.cols[sym][st.id] = column_arrays(f)
             higher = mtf.resample(df, self.cfg.regime_tf, self.cfg.base_tf)
             reg = classify(higher)[["regime"]]
             self.regimes[sym] = mtf.align(df, reg, self.cfg.regime_tf, self.cfg.base_tf)["%s_regime" % self.cfg.regime_tf].fillna(Regime.UNKNOWN.value).to_numpy()
@@ -104,12 +104,14 @@ class Backtester:
                 self.filters[sym] = generic_filters(sym, float(df["close"].iloc[0]))
 
     def _funding_rate(self, sym: str, ts: pd.Timestamp) -> float | None:
-        if ts.minute != 0 or ts.hour not in FUNDING_HOURS:
-            return None
+        """Série real: aplica exatamente nos horários de cobrança registrados (8h ou 4h).
+        Sem série: taxa padrão às 00/08/16 UTC."""
         ser = self.funding.get(sym)
         if ser is not None:
             v = ser.get(ts)
             return float(v) if v is not None and np.isfinite(v) else None
+        if ts.minute != 0 or ts.hour not in FUNDING_HOURS:
+            return None
         return self.cfg.default_funding_rate
 
     def _corr(self, a: str, b: str, ts: pd.Timestamp) -> float:
@@ -213,9 +215,9 @@ class Backtester:
                 sigs = []
                 for st in self.strategies:
                     feat = self.feats[sym][st.id]
-                    feat.attrs["_records"] = self.records[sym][st.id]
+                    feat.attrs["_cols"] = self.cols[sym][st.id]
                     s = st.signal_at(feat, i, sym)
-                    feat.attrs.pop("_records", None)
+                    feat.attrs.pop("_cols", None)
                     if s is not None:
                         sigs.append(s)
                 if not sigs:

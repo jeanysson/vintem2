@@ -22,6 +22,25 @@ class StrategyParams:
     pass
 
 
+class RowView:
+    """Acesso leve à linha i de um conjunto de arrays por coluna (sem copiar dados)."""
+    __slots__ = ("_c", "_i")
+
+    def __init__(self, cols: dict[str, np.ndarray], i: int) -> None:
+        self._c, self._i = cols, i
+
+    def __getitem__(self, k: str):
+        return self._c[k][self._i]
+
+    def get(self, k: str, default=None):
+        a = self._c.get(k)
+        return default if a is None else a[self._i]
+
+
+def column_arrays(feat: pd.DataFrame) -> dict[str, np.ndarray]:
+    return {c: feat[c].to_numpy() for c in feat.columns}
+
+
 class Strategy(ABC):
     name: ClassVar[str]
     family: ClassVar[str]
@@ -47,7 +66,10 @@ class Strategy(ABC):
         frames = mtf.build_frames(base, tuple(tf for tf in self.context_tfs if tf != self.base_tf), self.base_tf)
         feat = frames[self.base_tf]
         for tf in self.context_tfs:
-            if tf == self.base_tf:
+            if tf == self.base_tf:   # o próprio timeframe base também é contexto: usa colunas locais
+                feat[f"{tf}_dir"] = mtf.trend_direction(feat)
+                for c in ("adx", "atr", "bb_width", "rsi"):
+                    feat[f"{tf}_{c}"] = feat[c]
                 continue
             f = frames[tf]
             ctx = pd.DataFrame({"dir": mtf.trend_direction(f), "adx": f["adx"], "atr": f["atr"],
@@ -71,9 +93,9 @@ class Strategy(ABC):
 
     @staticmethod
     def row(feat: pd.DataFrame, i: int):
-        """Linha i como mapeamento. O backtester pré-materializa registros em feat.attrs para velocidade."""
-        recs = feat.attrs.get("_records")
-        return recs[i] if recs is not None else feat.iloc[i]
+        """Linha i como mapeamento. O backtester pré-materializa arrays por coluna em feat.attrs."""
+        cols = feat.attrs.get("_cols")
+        return RowView(cols, i) if cols is not None else feat.iloc[i]
 
     @staticmethod
     def _ok(*vals: float) -> bool:
