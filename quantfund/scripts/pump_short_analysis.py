@@ -26,7 +26,23 @@ REARM = {"short_media": ("close", 1), "ifr5": ("fire", 60), "ifr4h": ("fire", 60
 TAKER, MAKER, SLIP = 0.0005, 0.0002, 0.001
 
 
-def load(ev_dir: str):
+WICK_MULT = 2.0
+LIQ_CAP = -1.0     # short isolado 1×: liquidação em ~+100% → perda máxima = 100% do notional
+
+
+def clean_path(path: np.ndarray, entry: float) -> tuple[np.ndarray, bool, int]:
+    """Limita pavios anômalos (máxima > 2× max(fech. anterior, fech. atual)).
+    Retorna (caminho limpo, disparo_no_pavio, nº de barras corrigidas)."""
+    hi, lo, cl = path.copy()
+    ref = np.maximum(cl, np.concatenate([[entry], cl[:-1]]))
+    bad = hi > WICK_MULT * ref
+    trigger_wick = bool(entry > WICK_MULT * min(cl[0], hi[0]) or (bad[0] and entry > WICK_MULT * cl[0]))
+    hi = np.where(bad, ref, hi)
+    lo = np.where(lo < ref / (WICK_MULT * 2), np.minimum(cl, ref), lo)
+    return np.stack([hi, lo, cl]), trigger_wick, int(np.nansum(bad))
+
+
+def load(ev_dir: str, clean: bool = False):
     evs = []
     for f in sorted(glob.glob(f"{ev_dir}/*.npz")):
         z = np.load(f)
@@ -35,8 +51,14 @@ def load(ev_dir: str):
         sym = f.split("/")[-1][:-4]
         fts, frate = z["f_ts"], z["f_rate"]
         for j in range(int(z["n"])):
-            evs.append({"sym": sym, "ts": int(z["ts"][j]), "rule": str(z["rule"][j]), "entry": float(z["entry"][j]),
-                        "path": z["paths"][j], "qv24": float(z["qv24"][j]), "fts": fts, "frate": frate})
+            path, entry = z["paths"][j], float(z["entry"][j])
+            if clean:
+                path, trig_wick, nbad = clean_path(path, entry)
+                # disparo causado por pavio: a entrada ficou muito acima do fechamento do próprio candle
+                if trig_wick or entry > WICK_MULT * float(z["paths"][j][2][0]):
+                    continue
+            evs.append({"sym": sym, "ts": int(z["ts"][j]), "rule": str(z["rule"][j]), "entry": entry,
+                        "path": path, "qv24": float(z["qv24"][j]), "fts": fts, "frate": frate})
     evs.sort(key=lambda e: (e["ts"], e["sym"]))
     return evs
 
@@ -107,7 +129,7 @@ def simulate_trade(e, m: ExitModel):
         fees += TAKER * q
         if end < m.max_bars and n_bars < m.max_bars:
             reason = "fim dos dados"
-    gross = q * (avg - exit_px) / avg
+    gross = max(q * (avg - exit_px) / avg, LIQ_CAP * q)
     t1 = t0 + (k + 1) * BAR
     msk = (e["fts"] > t0) & (e["fts"] <= t1)
     fund = q * float(np.sum(e["frate"][msk]))        # short recebe funding positivo
@@ -152,7 +174,9 @@ def stats(t: pd.DataFrame, risk_per_trade: float, stop: float | None) -> dict:
 
 def main() -> None:
     ev_dir, out = sys.argv[1], sys.argv[2]
-    evs = load(ev_dir)
+    clean = len(sys.argv) > 3 and sys.argv[3] == "clean"
+    evs = load(ev_dir, clean)
+    print(f"eventos carregados: {len(evs)} (filtro de pavio: {clean})")
     es = event_study(evs)
     es.to_csv(out + "_events.csv", index=False)
     summ = es.groupby("rule").agg(eventos=("sym", "size"), tokens=("sym", "nunique"),
