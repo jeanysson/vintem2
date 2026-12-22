@@ -1,0 +1,4 @@
+node_modules/
+# contém o seu login do Instagram: nunca commitar
+sessao/
+relatorio.html
